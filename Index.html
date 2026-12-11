@@ -1,0 +1,224 @@
+-- ============================================================================
+-- SKEMA DATABASE & KEAMANAN RLS (HYBRID LOGIN) — SI-PJLP PONDOK LABU
+-- Jalankan seluruh skrip ini di SQL Editor Dashboard Supabase Anda.
+-- ============================================================================
+
+CREATE EXTENSION IF NOT EXISTS "pgcrypto";
+
+-- 1. TABEL PROFILES (Untuk Admin/Pejabat yang login via Supabase Auth)
+CREATE TABLE IF NOT EXISTS public.profiles (
+  id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+  email TEXT UNIQUE NOT NULL,
+  nama_lengkap TEXT NOT NULL,
+  nip_nik TEXT DEFAULT '-',
+  role TEXT NOT NULL CHECK (role IN ('Super Admin', 'Admin')),
+  jabatan TEXT NOT NULL,
+  scope TEXT NOT NULL DEFAULT 'ALL' CHECK (scope IN ('ALL', 'PPSU', 'RPTRA', 'PEMERINTAHAN')),
+  status TEXT NOT NULL DEFAULT 'Aktif' CHECK (status IN ('Aktif', 'Nonaktif')),
+  created_at TIMESTAMPTZ DEFAULT now(),
+  updated_at TIMESTAMPTZ DEFAULT now()
+);
+
+-- 2. TABEL PJLP_USERS (Untuk Pegawai PPSU & RPTRA yang login via Tabel Database)
+CREATE TABLE IF NOT EXISTS public.pjlp_users (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  username TEXT UNIQUE NOT NULL,
+  password_hash TEXT NOT NULL,
+  nama_lengkap TEXT NOT NULL,
+  nik TEXT UNIQUE NOT NULL,
+  jabatan TEXT NOT NULL CHECK (jabatan IN ('PPSU', 'RPTRA', 'PEMERINTAHAN')),
+  bidang TEXT NOT NULL,
+  lokasi_regu TEXT NOT NULL,
+  kuota_cuti INT NOT NULL DEFAULT 12,
+  status TEXT NOT NULL DEFAULT 'Aktif' CHECK (status IN ('Aktif', 'Nonaktif')),
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+
+-- 3. LAPORAN PROGRESS PPSU (0%, 50%, 100%)
+CREATE TABLE IF NOT EXISTS public.laporan_ppsu_progress (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  pjlp_id UUID NOT NULL REFERENCES public.pjlp_users(id) ON DELETE CASCADE,
+  tanggal DATE NOT NULL,
+  hari TEXT NOT NULL,
+  kode_kategori TEXT NOT NULL,
+  lokasi_kerja TEXT NOT NULL,
+  penanganan TEXT NOT NULL,
+  proses TEXT NOT NULL,
+  foto_0_url TEXT DEFAULT '',
+  foto_50_url TEXT DEFAULT '',
+  foto_100_url TEXT DEFAULT '',
+  keterangan TEXT DEFAULT '',
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+
+-- 4. LAPORAN HARIAN PPSU (FORMAT 1 & SUMBER FORMAT 2 / 3 BULANAN)
+CREATE TABLE IF NOT EXISTS public.laporan_ppsu_harian (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  pjlp_id UUID NOT NULL REFERENCES public.pjlp_users(id) ON DELETE CASCADE,
+  tanggal DATE NOT NULL,
+  hari TEXT NOT NULL,
+  kode_kategori TEXT NOT NULL,
+  sumber_info TEXT NOT NULL,
+  kondisi_lapangan TEXT NOT NULL,
+  penanganan TEXT NOT NULL,
+  lokasi_kerja TEXT NOT NULL,
+  proses_pekerjaan TEXT NOT NULL,
+  keterangan TEXT DEFAULT '',
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+
+-- 5. LAPORAN KEGIATAN PENGELOLA RPTRA
+CREATE TABLE IF NOT EXISTS public.laporan_rptra (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  pjlp_id UUID NOT NULL REFERENCES public.pjlp_users(id) ON DELETE CASCADE,
+  tanggal DATE NOT NULL,
+  hari TEXT NOT NULL,
+  lokasi_rptra TEXT NOT NULL,
+  shift TEXT NOT NULL CHECK (shift IN ('PAGI', 'SORE')),
+  jam TEXT NOT NULL,
+  kegiatan TEXT NOT NULL,
+  pengunjung_balita INT NOT NULL DEFAULT 0,
+  pengunjung_anak INT NOT NULL DEFAULT 0,
+  pengunjung_remaja INT NOT NULL DEFAULT 0,
+  pengunjung_dewasa INT NOT NULL DEFAULT 0,
+  pengunjung_lansia INT NOT NULL DEFAULT 0,
+  foto_url TEXT DEFAULT '',
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+
+-- 6. CUTI & FORMULIR PERMINTAAN CUTI (8 BAGIAN)
+CREATE TABLE IF NOT EXISTS public.cuti (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  pjlp_id UUID NOT NULL REFERENCES public.pjlp_users(id) ON DELETE CASCADE,
+  jenis_cuti TEXT NOT NULL,
+  alasan TEXT NOT NULL,
+  tgl_mulai DATE NOT NULL,
+  tgl_selesai DATE NOT NULL,
+  jumlah_hari INT NOT NULL CHECK (jumlah_hari > 0),
+  alamat_cuti TEXT NOT NULL,
+  no_telp TEXT NOT NULL,
+  sisa_n2 INT DEFAULT 0,
+  sisa_n1 INT DEFAULT 0,
+  sisa_n INT DEFAULT 12,
+  pertimbangan_atasan TEXT DEFAULT 'MENUNGGU',
+  keputusan_pejabat TEXT DEFAULT 'MENUNGGU',
+  status TEXT NOT NULL DEFAULT 'Menunggu Validasi' CHECK (status IN ('Menunggu Validasi', 'Disetujui', 'Ditolak')),
+  catatan_admin TEXT DEFAULT '',
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+
+-- 7. CATATAN DISIPLIN (SP1 - SP3)
+CREATE TABLE IF NOT EXISTS public.catatan_disiplin (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  pjlp_id UUID NOT NULL REFERENCES public.pjlp_users(id) ON DELETE CASCADE,
+  jenis_sanksi TEXT NOT NULL,
+  tanggal_kejadian DATE NOT NULL,
+  uraian TEXT NOT NULL,
+  bukti_url TEXT DEFAULT '',
+  diinput_oleh UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+
+-- 8. PENILAIAN KINERJA & KUNCI TTD SHA-256
+CREATE TABLE IF NOT EXISTS public.penilaian (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  pjlp_id UUID NOT NULL REFERENCES public.pjlp_users(id) ON DELETE CASCADE,
+  jenis_periode TEXT NOT NULL DEFAULT 'Bulanan',
+  periode TEXT NOT NULL,
+  disiplin NUMERIC NOT NULL CHECK (disiplin BETWEEN 0 AND 100),
+  kinerja NUMERIC NOT NULL CHECK (kinerja BETWEEN 0 AND 100),
+  sikap NUMERIC NOT NULL CHECK (sikap BETWEEN 0 AND 100),
+  nilai_akhir NUMERIC NOT NULL,
+  predikat TEXT NOT NULL,
+  keterangan TEXT DEFAULT '',
+  penilai_id UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+  ttd_kasi_hash TEXT DEFAULT '',
+  ttd_sekkel_hash TEXT DEFAULT '',
+  ttd_lurah_hash TEXT DEFAULT '',
+  status_kunci TEXT NOT NULL DEFAULT 'TERBUKA' CHECK (status_kunci IN ('TERBUKA', 'TERKUNCI_KASI', 'TERKUNCI_SEKKEL', 'TERKUNCI_PENUH')),
+  created_at TIMESTAMPTZ DEFAULT now(),
+  updated_at TIMESTAMPTZ DEFAULT now(),
+  UNIQUE (pjlp_id, jenis_periode, periode)
+);
+
+-- 9. PENGATURAN APLIKASI & BRANDING
+CREATE TABLE IF NOT EXISTS public.app_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT DEFAULT '',
+  updated_at TIMESTAMPTZ DEFAULT now()
+);
+
+-- ============================================================================
+-- TRIGGER VALIDASI BISNIS SERVER-SIDE
+-- ============================================================================
+
+-- Trigger Hitung Nilai Akhir & Cegah Ubah Nilai Jika Terkunci Penuh
+CREATE OR REPLACE FUNCTION public.fn_penilaian_guard()
+RETURNS TRIGGER AS $$
+BEGIN
+  IF TG_OP = 'UPDATE' AND OLD.status_kunci = 'TERKUNCI_PENUH' THEN
+    RAISE EXCEPTION 'Penilaian sudah TERKUNCI_PENUH dan tidak dapat diubah.';
+  END IF;
+  NEW.nilai_akhir := ROUND((NEW.disiplin * 0.30) + (NEW.kinerja * 0.40) + (NEW.sikap * 0.30), 2);
+  NEW.predikat := CASE
+    WHEN NEW.nilai_akhir >= 81 THEN 'Baik'
+    WHEN NEW.nilai_akhir >= 70 THEN 'Cukup'
+    ELSE 'Kurang'
+  END;
+  NEW.updated_at := now();
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_penilaian_guard ON public.penilaian;
+CREATE TRIGGER trg_penilaian_guard
+BEFORE INSERT OR UPDATE ON public.penilaian
+FOR EACH ROW EXECUTE FUNCTION public.fn_penilaian_guard();
+
+-- ============================================================================
+-- ROW LEVEL SECURITY (RLS) POLICIES UNTUK HYBRID LOGIN (authenticated & anon)
+-- Mendukung Admin (Supabase Auth -> role authenticated) & PJLP (Tabel -> role anon)
+-- ============================================================================
+ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.pjlp_users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.laporan_ppsu_progress ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.laporan_ppsu_harian ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.laporan_rptra ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.cuti ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.catatan_disiplin ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.penilaian ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.app_settings ENABLE ROW LEVEL SECURITY;
+
+-- Kebijakan akses penuh untuk role authenticated (Admin) & anon (User PJLP Hybrid)
+DO $$
+DECLARE
+  tbl TEXT;
+BEGIN
+  FOREACH tbl IN ARRAY ARRAY[
+    'profiles', 'pjlp_users', 'laporan_ppsu_progress', 'laporan_ppsu_harian',
+    'laporan_rptra', 'cuti', 'catatan_disiplin', 'penilaian', 'app_settings'
+  ]
+  LOOP
+    EXECUTE format('DROP POLICY IF EXISTS "hybrid_all_access" ON public.%I;', tbl);
+    EXECUTE format('CREATE POLICY "hybrid_all_access" ON public.%I FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);', tbl);
+  END LOOP;
+END $$;
+
+-- ============================================================================
+-- SUPABASE STORAGE BUCKETS & POLICIES
+-- ============================================================================
+INSERT INTO storage.buckets (id, name, public)
+VALUES
+  ('laporan-ppsu', 'laporan-ppsu', true),
+  ('laporan-rptra', 'laporan-rptra', true),
+  ('evaluasi-bukti', 'evaluasi-bukti', true),
+  ('branding', 'branding', true)
+ON CONFLICT (id) DO NOTHING;
+
+DROP POLICY IF EXISTS "storage_public_read" ON storage.objects;
+CREATE POLICY "storage_public_read" ON storage.objects
+  FOR SELECT TO anon, authenticated USING (bucket_id IN ('laporan-ppsu', 'laporan-rptra', 'evaluasi-bukti', 'branding'));
+
+DROP POLICY IF EXISTS "storage_hybrid_insert" ON storage.objects;
+CREATE POLICY "storage_hybrid_insert" ON storage.objects
+  FOR INSERT TO anon, authenticated WITH CHECK (bucket_id IN ('laporan-ppsu', 'laporan-rptra', 'evaluasi-bukti', 'branding'));
